@@ -39,6 +39,7 @@ class MainActivity : AppCompatActivity(), ScoreSequencer.Listener {
     private lateinit var btnNotation: TextView
     private lateinit var btnTempo: TextView
 
+    private var baseOrder: Map<String, Int> = emptyMap()
     private var scores: List<TutorialScore> = emptyList()
     private var selectedScoreIdx = 0
     private var closing = false
@@ -64,9 +65,9 @@ class MainActivity : AppCompatActivity(), ScoreSequencer.Listener {
             val (defaultKey, loadedScores) = ScoreRepository.loadAll(assets)
             audio.start()
             runOnUiThread {
+                baseOrder = loadedScores.withIndex().associate { (i, sc) -> sc.key to i }
                 scores = loadedScores
-                val defIdx = scores.indexOfFirst { it.key == defaultKey }
-                selectedScoreIdx = if (defIdx >= 0) defIdx else 0
+                sortScoresByPopularity(selectedKey = null, defaultKey = defaultKey)
                 updateScoreButtonLabel()
                 tvStatus.text = "Doble A listo ($loadedZones Troilo · ${scores.size} canciones)"
             }
@@ -212,8 +213,12 @@ class MainActivity : AppCompatActivity(), ScoreSequencer.Listener {
         btnPlay = makePill("▶", "#C79447", "#F5D28B", "#140D08").apply {
             setOnClickListener {
                 val sc = scores.getOrNull(selectedScoreIdx) ?: return@setOnClickListener
-                if (sequencer.mode == ScoreSequencer.Mode.PLAY) sequencer.stop()
-                else sequencer.startPlay(sc)
+                if (sequencer.mode == ScoreSequencer.Mode.PLAY) {
+                    sequencer.stop()
+                } else {
+                    recordSongUsage(sc.key)
+                    sequencer.startPlay(sc)
+                }
             }
         }
         addControl(btnPlay)
@@ -230,8 +235,12 @@ class MainActivity : AppCompatActivity(), ScoreSequencer.Listener {
         btnPractice = makePill("🎯").apply {
             setOnClickListener {
                 val sc = scores.getOrNull(selectedScoreIdx) ?: return@setOnClickListener
-                if (sequencer.mode == ScoreSequencer.Mode.PRACTICE) sequencer.stop()
-                else sequencer.startPractice(sc)
+                if (sequencer.mode == ScoreSequencer.Mode.PRACTICE) {
+                    sequencer.stop()
+                } else {
+                    recordSongUsage(sc.key)
+                    sequencer.startPractice(sc)
+                }
             }
         }
         addControl(btnPractice)
@@ -415,16 +424,63 @@ class MainActivity : AppCompatActivity(), ScoreSequencer.Listener {
         }
     }
 
+    private fun getSongPlayCount(key: String): Int {
+        val prefs = getSharedPreferences("bandoneon_song_stats", MODE_PRIVATE)
+        return prefs.getInt("cnt_$key", 0)
+    }
+
+    private fun getSongLastUsed(key: String): Long {
+        val prefs = getSharedPreferences("bandoneon_song_stats", MODE_PRIVATE)
+        return prefs.getLong("ts_$key", 0L)
+    }
+
+    private fun recordSongUsage(key: String) {
+        val prefs = getSharedPreferences("bandoneon_song_stats", MODE_PRIVATE)
+        val nextCount = prefs.getInt("cnt_$key", 0) + 1
+        prefs.edit()
+            .putInt("cnt_$key", nextCount)
+            .putLong("ts_$key", System.currentTimeMillis())
+            .apply()
+        sortScoresByPopularity(selectedKey = key, defaultKey = null)
+        updateScoreButtonLabel()
+    }
+
+    private fun sortScoresByPopularity(selectedKey: String?, defaultKey: String?) {
+        if (scores.isEmpty()) return
+        val prefs = getSharedPreferences("bandoneon_song_stats", MODE_PRIVATE)
+        scores = scores.sortedWith(
+            compareByDescending<TutorialScore> { prefs.getInt("cnt_${it.key}", 0) }
+                .thenByDescending { prefs.getLong("ts_${it.key}", 0L) }
+                .thenBy { baseOrder[it.key] ?: Int.MAX_VALUE }
+        )
+        val targetKey = when {
+            selectedKey != null -> selectedKey
+            prefs.getInt("cnt_${scores[0].key}", 0) > 0 -> scores[0].key
+            defaultKey != null -> defaultKey
+            else -> scores[0].key
+        }
+        val idx = scores.indexOfFirst { it.key == targetKey }
+        selectedScoreIdx = if (idx >= 0) idx else 0
+    }
+
     private fun updateScoreButtonLabel() {
         val sc = scores.getOrNull(selectedScoreIdx)
-        btnScore.text = sc?.title ?: "Canciones"
+        if (sc == null) {
+            btnScore.text = "Canciones"
+            return
+        }
+        val cnt = getSongPlayCount(sc.key)
+        btnScore.text = if (cnt > 0) "★$cnt · ${sc.title}" else sc.title
     }
 
     private fun showScorePicker() {
         if (scores.isEmpty()) return
-        val titles = scores.map { it.title }.toTypedArray()
+        val titles = scores.map { sc ->
+            val cnt = getSongPlayCount(sc.key)
+            if (cnt > 0) "★ $cnt · ${sc.title}" else sc.title
+        }.toTypedArray()
         AlertDialog.Builder(this)
-            .setTitle("Elegir Partitura (${scores.size})")
+            .setTitle("Partituras por popularidad (${scores.size})")
             .setSingleChoiceItems(titles, selectedScoreIdx) { dlg, which ->
                 selectedScoreIdx = which
                 updateScoreButtonLabel()
